@@ -23,11 +23,9 @@ using namespace chatQueries;
 // ---- channels --------------------------------------------------------------------------------
 Json::Value ChatService::listChannels(const Principal& p, const std::string& serverId) {
     auth_.requireServerMember(p.userId, serverId);
-    auto rows = db_.queryJson(
-        "SELECT c.*, cm.role AS my_role FROM channels c JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=$2 WHERE c.server_id=$1 AND c.kind='campaign' ORDER BY c.created_at",
+    return db_.queryJson(
+        "SELECT c.*, cm.role AS my_role FROM channels c JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=$2 WHERE c.server_id=$1 ORDER BY c.created_at",
         {serverId, p.userId});
-    for (auto& r : rows) if (r["my_role"] != "gm") r.removeMember("bot_brief");   // the GM's notes for bots stay the GM's
-    return rows;
 }
 Json::Value ChatService::allChannels(const Principal& p, const std::string& serverId) {
     auth_.requireServerMember(p.userId, serverId);
@@ -35,7 +33,7 @@ Json::Value ChatService::allChannels(const Principal& p, const std::string& serv
     if (role != "owner" && role != "admin") throw forbidden("server maintainer required");
     return db_.queryJson(
         "SELECT c.id, c.name, c.description, c.created_at, (SELECT count(*) FROM channel_members cm WHERE cm.channel_id=c.id)::int AS member_count, "
-        "(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.recalled_at IS NULL)::int AS message_count FROM channels c WHERE c.server_id=$1 AND c.kind='campaign' ORDER BY c.created_at", {serverId});
+        "(SELECT count(*) FROM messages m WHERE m.channel_id=c.id AND m.recalled_at IS NULL)::int AS message_count FROM channels c WHERE c.server_id=$1 ORDER BY c.created_at", {serverId});
 }
 Json::Value ChatService::createChannel(const Principal& p, const std::string& serverId, const Json::Value& body) {
     auth_.requireServerMember(p.userId, serverId);
@@ -68,7 +66,7 @@ void ChatService::requireChannelAi(const ChannelAccess& a, const std::string& co
 }
 Json::Value ChatService::getChannel(const ChannelAccess& a) {
     auto c = db_.queryOne("SELECT c.*, s.title AS current_scene_title FROM channels c LEFT JOIN scenes s ON s.id=c.current_scene_id WHERE c.id=$1", {a.channelId});
-    if(!a.isGm) { c["current_scene_title"]=Json::Value(); c.removeMember("bot_brief"); }   // the GM's notes for bots stay the GM's
+    if(!a.isGm) c["current_scene_title"]=Json::Value();
     if(!a.playerGroupId.empty()) c["player_group_name"]=db_.queryOne("SELECT name FROM player_groups WHERE id=$1",{a.playerGroupId})["name"];
     c["player_group_id"]=a.playerGroupId; c["player_group_version"]=a.playerGroupVersion;
     c["forge_eligible"] = db_.tx([&](pqxx::work& w) { return !forge::hasPlay(w,a.channelId); });
@@ -88,7 +86,7 @@ Json::Value ChatService::updateChannel(const ChannelAccess& a, const Json::Value
             throw badRequest("unknown dice text group");
     }
     for (const auto* key : {"point_buy", "ai_enabled", "auto_scenarios", "studio_visible", "studio_player_access",
-                            "consistency_enabled", "inspiration_enabled", "atmosphere_enabled", "illustrations_enabled", "bot_invites_enabled", "bot_chatter_enabled"})
+                            "consistency_enabled", "inspiration_enabled", "atmosphere_enabled", "illustrations_enabled"})
         if (body.isMember(key) && !body[key].isBool()) throw badRequest(std::string(key) + " must be boolean");
     auto flag = [&](const char* k) { return json::toBool(body, k, cur[k].asBool()); };
     // The rule system decides the dice commands, the character sheet and how the AI names the game and the GM; point
@@ -106,7 +104,6 @@ Json::Value ChatService::updateChannel(const ChannelAccess& a, const Json::Value
                  "consistency_enabled=$11, inspiration_enabled=$12, atmosphere_enabled=$13, illustrations_enabled=$14 WHERE id=$1",
             {a.channelId, json::str(body, "name", cur["name"].asString()), json::str(body, "description", cur["description"].asString()), mode, flag("ai_enabled"), group, flag("auto_scenarios"), text::utf8Prefix(json::str(body, "era", cur["era"].asString()), 80), flag("studio_visible"), flag("studio_player_access"),
              flag("consistency_enabled"), flag("inspiration_enabled"), flag("atmosphere_enabled"), flag("illustrations_enabled")});
-        Db::exec(w, "UPDATE channels SET bot_invites_enabled=$2, bot_chatter_enabled=$3 WHERE id=$1", {a.channelId, flag("bot_invites_enabled"), flag("bot_chatter_enabled")});
         if (from == ruleSystem) return;
         transition = CharacterSpaceService::transitionCards(w, a.channelId, from, ruleSystem, a.userId);
         auto main = Db::queryOne(w, "SELECT id FROM chat_windows WHERE channel_id=$1 AND kind='main' ORDER BY created_at LIMIT 1", {a.channelId});
@@ -140,17 +137,6 @@ Json::Value ChatService::reopenStory(const ChannelAccess& a) {
     notifier_.channelUpdated(a.channelId);
     return getChannel(a);
 }
-std::string ChatService::joinChannel(pqxx::work& w, const std::string& channelId, const std::string& userId, const std::string& role, const std::string& invitedBy) {
-    Db::exec(w, "INSERT INTO channel_members(channel_id, user_id, role, invited_by) VALUES($1,$2,$3,$4) ON CONFLICT (channel_id,user_id) DO UPDATE SET role=EXCLUDED.role",
-             {channelId, userId, role, invitedBy.empty() ? dbNull() : DbParam(invitedBy)});
-    // A newcomer starts with the history read: the unread counters count what is posted from now on.
-    Db::exec(w, "INSERT INTO chat_window_reads(chat_window_id, user_id, last_read_seq) SELECT cw.id, $2, coalesce((SELECT max(seq) FROM messages m WHERE m.chat_window_id=cw.id), 0) FROM chat_windows cw WHERE cw.channel_id=$1 ON CONFLICT DO NOTHING", {channelId, userId});
-    // Everyone joins the main window by default.
-    auto main = Db::queryOne(w, "SELECT id FROM chat_windows WHERE channel_id=$1 AND kind='main' ORDER BY created_at LIMIT 1", {channelId});
-    if (main.isNull()) return "";
-    Db::exec(w, "INSERT INTO chat_window_members(chat_window_id, user_id) VALUES($1,$2) ON CONFLICT DO NOTHING", {main["id"].asString(), userId});
-    return main["id"].asString();
-}
 Json::Value ChatService::addChannelMember(const ChannelAccess& a, const std::string& user, const std::string& role) {
     auth_.requireGm(a);
     if (role != "gm" && role != "player") throw badRequest("role must be gm or player");
@@ -167,7 +153,12 @@ Json::Value ChatService::addChannelMember(const ChannelAccess& a, const std::str
     std::string mainId;
     db_.tx([&](pqxx::work& w) {
         if (!serverRoleForNew.empty()) Db::exec(w, "INSERT INTO server_members(server_id, user_id, role) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", {a.serverId, uid, serverRoleForNew});
-        mainId = joinChannel(w, a.channelId, uid, role, a.userId);
+        Db::exec(w, "INSERT INTO channel_members(channel_id, user_id, role) VALUES($1,$2,$3) ON CONFLICT (channel_id,user_id) DO UPDATE SET role=EXCLUDED.role", {a.channelId, uid, role});
+        // A newcomer starts with the history read: the unread counters count what is posted from now on.
+        Db::exec(w, "INSERT INTO chat_window_reads(chat_window_id, user_id, last_read_seq) SELECT cw.id, $2, coalesce((SELECT max(seq) FROM messages m WHERE m.chat_window_id=cw.id), 0) FROM chat_windows cw WHERE cw.channel_id=$1 ON CONFLICT DO NOTHING", {a.channelId, uid});
+        // Everyone joins the main window by default.
+        auto main = Db::queryOne(w, "SELECT id FROM chat_windows WHERE channel_id=$1 AND kind='main' ORDER BY created_at LIMIT 1", {a.channelId});
+        if (!main.isNull()) { mainId = main["id"].asString(); Db::exec(w, "INSERT INTO chat_window_members(chat_window_id, user_id) VALUES($1,$2) ON CONFLICT DO NOTHING", {mainId, uid}); }
     });
     if (!mainId.empty()) notifier_.windowChanged(a.channelId, db_.queryOne("SELECT * FROM chat_windows WHERE id=$1", {mainId}));
     u["role"] = role;
@@ -194,7 +185,7 @@ Json::Value ChatService::removeChannelMember(const ChannelAccess& a, const std::
 }
 Json::Value ChatService::channelMembers(const ChannelAccess& a) {
     return db_.queryJson(
-        "SELECT u.id, u.username, u.display_name, cm.role, u.is_bot, "
+        "SELECT u.id, u.username, u.display_name, cm.role, "
         "(SELECT json_agg(json_build_object('id', ch.id, 'name', ch.name)) FROM characters ch WHERE ch.channel_id=cm.channel_id AND ch.user_id=u.id) AS characters "
         "FROM channel_members cm JOIN users u ON u.id=cm.user_id WHERE cm.channel_id=$1 ORDER BY cm.role, cm.joined_at", {a.channelId});
 }
@@ -202,8 +193,8 @@ Json::Value ChatService::channelMembers(const ChannelAccess& a) {
 // ---- Main Chat spectating ------------------------------------------------------------------
 bool ChatService::canSpectate(const std::string& userId, const std::string& channelId) {
     if (!Visibility::isUuid(channelId)) return false;
-    auto c = db_.queryOne("SELECT c.server_id, c.kind, s.suspended_at FROM channels c JOIN servers s ON s.id=c.server_id WHERE c.id=$1", {channelId});
-    if (c.isNull() || !c["suspended_at"].isNull() || c["kind"] != "campaign") return false;   // a private chat is nobody else's
+    auto c = db_.queryOne("SELECT c.server_id, s.suspended_at FROM channels c JOIN servers s ON s.id=c.server_id WHERE c.id=$1", {channelId});
+    if (c.isNull() || !c["suspended_at"].isNull()) return false;
     auto sid = c["server_id"].asString();
     auto role = serverRole(db_, sid, userId);
     return !role.empty() && role != "guest" && policy(sid).spectators;
@@ -212,7 +203,7 @@ Json::Value ChatService::spectatableChannels(const Principal& p, const std::stri
     auth_.requireServerMember(p.userId, serverId);
     auto role = serverRole(db_, serverId, p.userId);
     if (role == "guest" || !policy(serverId).spectators) return Json::Value(Json::arrayValue);
-    return db_.queryJson("SELECT c.id, c.name, c.description FROM channels c WHERE c.server_id=$1 AND c.kind='campaign' "
+    return db_.queryJson("SELECT c.id, c.name, c.description FROM channels c WHERE c.server_id=$1 "
                          "AND NOT EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.user_id=$2) ORDER BY c.created_at", {serverId, p.userId});
 }
 Json::Value ChatService::spectate(const Principal& p, const std::string& channelId, int limit, int64_t beforeSeq) {

@@ -1,5 +1,4 @@
 import { t as tr, currentLocale, useLocale } from '../i18n';
-import { BotTag } from './BotTag';
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../store/auth';
 import { api } from '../api/client';
@@ -65,7 +64,7 @@ function DiceBotRow({ m }: { m: Message }) {
     <div className={`message dice-bot ${diceTones(m).card}`} id={m.dice?.type === 'hidden_notice' ? `msg-${m.id}` : undefined}>
       <div className="avatar dice">{src && !failed ? <img src={src} alt="" onError={() => setFailed(true)} /> : <span aria-hidden>🎲</span>}</div>
       <div>
-        <div className="meta"><span className="author">{name}</span>{m.author_is_bot && <BotTag />}
+        <div className="meta"><span className="author">{name}</span>
           {m.dice?.hidden && <span className="pill ai">{tr("hidden roll")}</span>}
           <span className="tiny muted">{new Date(m.created_at).toLocaleTimeString(currentLocale())}</span>
         </div>
@@ -101,8 +100,6 @@ export function MessageRow({ m, jumped, readOnly }: { m: Message; jumped: boolea
   const pin = useReminders((s) => s.list.find((r) => r.kind === 'pinned' && r.pinned_message_id === m.id));
   const pinLine = useReminders((s) => s.pin), unpinLine = useReminders((s) => s.unpin);
   const isGm = useNav((s) => s.channel?.my_role === 'gm');
-  // The GM moderates the bots: a bot's line can be taken back at any time (rolls and system lines stay on the record).
-  const gmOverBot = isGm && !readOnly && !!m.author_is_bot && !m.recalled_at && m.kind !== 'roll' && m.kind !== 'system';
   const meId = useAuth((s) => s.user?.id);
   const toast = useUi((s) => s.toast);
   // Out of character the player speaks: their own avatar and name. Otherwise the character's avatar first, the
@@ -132,7 +129,7 @@ export function MessageRow({ m, jumped, readOnly }: { m: Message; jumped: boolea
     <div className={`message ${m.kind} ${m.visibility}`} id={`msg-${m.id}`}>
       <div className={`avatar ${m.author_role}`}>{avatar && failedAvatar !== avatar ? <CachedImg src={avatar} hash={avatarHash} alt="" onError={() => setFailedAvatar(avatar)} /> : (speaker ?? author).slice(0, 2).toUpperCase()}</div>
       <div>
-        <div className={`meta ${m.kind === 'hypertext' || m.via_hypertext_id ? 'hx-meta' : ''}`}><span className="author">{name}</span>{m.author_is_bot && <BotTag />}
+        <div className={`meta ${m.kind === 'hypertext' || m.via_hypertext_id ? 'hx-meta' : ''}`}><span className="author">{name}</span>
           {m.kind === 'hypertext' ? <span className="pill hx-pill">{kindLabel(m.kind)}</span> : m.kind !== 'ic' && !m.dice && <span className="pill">{kindLabel(m.kind)}</span>}
           {m.via_hypertext_id && <ViaPill m={m} />}
           {m.dice?.hidden && <span className="pill ai">{tr("hidden roll")}</span>}
@@ -143,7 +140,7 @@ export function MessageRow({ m, jumped, readOnly }: { m: Message; jumped: boolea
           {!readOnly && m.kind !== 'system' && m.kind !== 'hypertext' && (pin
             ? ((pin.pinned_by === meId || isGm) && <button className="ghost small" onClick={() => unpinLine(m.channel_id, pin.id).catch((e: any) => toast(e.message, 'error'))} title={tr('Remove this line from the context bubbles')}>{tr('Unpin')}</button>)
             : <button className="ghost small" onClick={() => pinLine(m.channel_id, m.id).then(() => toast(tr('Pinned to the context bubbles'))).catch((e: any) => toast(e.message, 'error'))} title={tr('Keep this line in the context bubbles for your group')}>{tr('Pin')}</button>)}
-          {(recallable || gmOverBot) && <button className="ghost small" onClick={()=>recall(m)} title={tr('Take this message back from everyone in this chat')}>{tr('Recall')}</button>}
+          {recallable && <button className="ghost small" onClick={()=>recall(m)} title={tr('Take this message back from everyone in this chat')}>{tr('Recall')}</button>}
         </div>
         {!readOnly && m.reference_ids?.map(id=><ChatReference key={id} channelId={m.channel_id} messageId={id}/>)}
         {m.kind === 'hypertext' ? <HypertextBody m={m} readOnly={readOnly} jumped={jumped} />
