@@ -85,63 +85,6 @@ delivered with `Cache-Control: private, max-age=31536000, immutable`.
 | GET/PUT | `/channels/{id}/characters/{cid}/attributes` | `{attrs, editable}`; PUT `{set?: {name: number}, remove?: [name]}` (owner or GM; NPCs: GM). Names are canonicalised (`侦查`, `spot` → `Spot Hidden`) |
 | POST | `/channels/{id}/dice/preview` | `{content, chat_window_id, character_id?}` → `{hint, command}` — the composer's gray hint; never rolls |
 
-## Bots
-Bots are AI members of a server (see `docs/BOTS.md`): each is a user of its own (`is_bot`), a member of its server and a
-player of the channels it is invited to. It never signs in (`POST /auth/login` refuses it; usernames starting `bot-` are
-reserved), never appears in `GET /users/search`, cannot be added through the member routes, and never joins a player
-group. The server's `bots` feature (default off) and `bots_per_channel` (1–8, default 3) are in `PUT /servers/{id}/settings`.
-
-| Method | Path | Notes |
-|---|---|---|
-| GET | `/servers/{id}/bots` | maintainers: `[{id, user_id, name, enabled, persona, speaking_style, unprompted_per_hour, turns_per_hour, share_tables, channels:[{id,name}]}]`; other members: `id, user_id, name, enabled` only |
-| POST | `/servers/{id}/bots` | maintainers, feature on: `{name, persona? (≤8000 bytes), speaking_style? (≤1000), enabled?, unprompted_per_hour? 0–60 (2), turns_per_hour? 1–600 (60), share_tables? (false)}`; at most 50 per server |
-| PUT/DELETE | `/servers/{id}/bots/{bid}` | maintainers. DELETE retires the bot: it leaves every channel; its lines and characters stay |
-| GET | `/channels/{id}/bots` | any member: `{feature, invites_enabled, can_invite, can_remove, limit, present:[{id, user_id, name, enabled, joined_at, invited_by_name, characters}], invitable:[{id, user_id, name}]}` |
-| POST | `/channels/{id}/bots` | `{bot_id}`: any member while the feature and the channel's `bot_invites_enabled` are on (the GM always). The bot joins at once as a player of the main window; a system line names who invited it. 409 when it is already there or the channel is full; 429 after 10 invitations by one member in an hour |
-| DELETE | `/channels/{id}/bots/{bid}` | GM: the bot leaves the channel and its windows; its characters stay |
-| POST | `/channels/{id}/windows/{wid}/bot-turns` | GM: `{character_ids?, pace?}` → `{called:[{id, name}]}`. Every bot in the window (or those playing the characters named; none for an empty list) takes a turn now, whatever it did last. `pace: true` (a GM agent pacing its bots) also leaves the bots' turns after players' and GM lines to the caller for ten minutes, and drops such turns already owed |
-| PUT | `/channels/{id}/bot-brief` | GM: `{text}` (≤12000 bytes): what every bot at this table is told each turn. The GM's channel row carries `bot_brief`; players never receive it |
-| GET | `/servers/{id}/bots/{bid}/activity` | maintainers: the bot's latest 50 turns `[{trigger, mode, status: running|posted|passed|discarded|failed, action, error, lines, channel_name, window_name, started_at, finished_at}]` |
-
-Messages carry `author_is_bot`; character rows `player_is_bot`; channel, server and window member rows `is_bot`.
-`PUT /channels/{id}` accepts `bot_invites_enabled` (GM). A GM may create a PC for a bot (`user_id`) only once the bot is
-in the channel. WebSocket chat stream: `bots.changed {channel_id}` when a bot joins, leaves or changes (refetch
-`GET /channels/{id}/bots`). The AI use `text_bots` (tasks `bot_turn`, `bot_card`, `bot_memory`) follows `text` unless set.
-
-Bots speak through the ordinary message path, as players (`author_role: player`, `author_is_bot: true`): in character
-with their character at the table (and their own `.r .ra .rc .sc` dice), out of character as themselves elsewhere. The
-GM may recall a bot's line at any time (`POST /channels/{id}/messages/{mid}/recall`; no draft is returned); a player
-cannot. When a bot speaks is described in `docs/BOTS.md`; every turn is logged once in `bot_turns`.
-
-A bot asked to make its character (a turn with `action: make_character`, at most one PC per bot and channel) creates it
-with its own access through `POST /channels/{id}/characters` and `PUT /channels/{id}/characters/{cid}/card` (task
-`bot_card`), so point buy and the PbtA pack revision are checked as for a player; a refused card is deleted again. A
-PC the GM creates for a bot, or hands to one, owes the bot an `adopt` turn: one line in character.
-
-Outside the table a bot may also take an `unprompted` turn (within `unprompted_per_hour`) while the channel's
-`bot_chatter_enabled` is on (`PUT /channels/{id}`, GM; default true).
-
-A private chat is a channel of `kind: "bot_chat"` (other channels: `"campaign"`) with the person and the bot as players and
-one window. It is left out of `GET /servers/{id}/channels`, the maintainers' channel list, spectating and admin
-listings; characters, invitations and every GM action are refused there (it has no GM); every AI feature but the bot is
-off. `DELETE /channels/{id}` deletes it for its person only (no phrase); anyone else gets 404.
-
-What a bot remembers (`bot_memories`, task `bot_memory`; see `docs/BOTS.md`) has the kinds `note` (from its
-maintainers), `person` (`user_id`, `name`), `table` (`channel_id`, `channel_name`, with a `highlight`: the moment that
-struck it most), `table_private` (what was whispered to it at that table) and `briefing` (a channel GM's word for it).
-Rows are `{id, kind, channel_id, channel_name, user_id, name, text, highlight, source: auto|edited, updated_at}`.
-
-| Method | Path | Notes |
-|---|---|---|
-| GET | `/servers/{id}/bots/{bid}/memories` | maintainers: `{share_tables, memories[]}`. Notes and `person` rows for every maintainer; a `table` row for maintainers who are members of its channel (all of them while `share_tables`); `table_private` and `briefing` only for that channel's GMs |
-| POST | `/servers/{id}/bots/{bid}/memories` | maintainers: `{text}` (≤4000 bytes) adds a `note`; at most 50. Returns the list |
-| PUT/DELETE | `/servers/{id}/bots/{bid}/memories/{mid}` | maintainers, a row they may see: PUT `{text, highlight?}` (`highlight` only on `table` rows) marks it `edited`. Returns the list |
-| POST | `/servers/{id}/bots/{bid}/chat` | any member but a guest, feature on, bot switched on: finds or makes the caller's private chat with the bot → `{channel_id, window_id, bot_id, bot_name, bot_user_id, last_message_at, created}` |
-| GET | `/servers/{id}/bot-chats` | the caller's private chats on the server, latest first (bots retired since are left out) |
-| GET | `/channels/{id}/bots/{bid}/memory` | GM: `{table, table_private, briefing}` for this channel (each a row or null) |
-| PUT | `/channels/{id}/bots/{bid}/briefing` | GM: `{text}` (≤8000 bytes; empty removes it): read by this bot at this table only |
-| DELETE | `/channels/{id}/bots/{bid}/memory` | GM: forget this table: its `table` and `table_private` rows go, and the lines the bot saw here so far are not remembered later. The briefing stays |
-
 ## Character space
 | GET | `/channels/{id}/characters/{cid}/space` | `{character (with role_card, bio, asset_mode, appearance_prompt, editable), avatar, portrait, subtitles[{subtitle, id, version, …}], jobs[], era, narrative_time, attrs, generation_available, card_archives[{id, rule_system, numbers, attrs, reason: rule_change|restore|legacy, archived_at, archived_by_name}]}`; `character.card_pending` is true while the numbers still need rebuilding for the channel's rule system (also on the character list). Former cards are read-only. Players read any PC's space; NPC spaces are 404 for players. |
 | GET/PUT | `/channels/{id}/pbta` | Channel rule pack and revision. GM-only replacement, import preview, playbooks, move commands and character fields are described in [PbtA](PBTA.md). |

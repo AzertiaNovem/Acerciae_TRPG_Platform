@@ -21,6 +21,8 @@ export class FakeApi {
     this.characters_ = [
       { id: "c-alice", name: "Alice Hale", kind: "pc", user_id: "u-alice", player_name: "alice", bio: "ALICE-BIO: raised above a print shop",
         role_card: { basic: { occupation: "ALICE-JOB journalist", age: "31" }, background: { significant_people: "ALICE-TIES: her editor, Mr. Byrne" } } },
+      { id: "c-harriet", name: "Harriet Vance", kind: "pc", user_id: "u-bot", player_name: "AI GM", speaking_style: "dry wit", bio: "A sharp antiquarian.",
+        role_card: { basic: { occupation: "HARRIET-JOB antiquarian" }, background: { ideology: "HARRIET-IDEOLOGY: the past teaches" } } },
       { id: "c-butler", name: "Mr. Grimsby", kind: "npc", user_id: null, speaking_style: "", bio: "The butler; knows where the key is.",
         role_card: { background: { arcane: "SECRET-NPC: serves the Society" } } },
     ];
@@ -41,9 +43,6 @@ export class FakeApi {
   async dndRules() { return DND_RULES; }
   async pbtaRules() { return PBTA_RULES; }
   async pbtaRulings() { return []; }
-  // Platform bots: every call and the notes for bots, as sent.
-  async botTurns(_ch, w, body) { (this.botCalls ??= []).push({ window: w, ...body }); return { called: (body.character_ids ?? []).map((id) => ({ id: `b-${id}`, name: this.characters_.find((c) => c.id === id)?.player_name ?? id })) }; }
-  async setBotBrief(_ch, text) { (this.botBriefs ??= []).push(text); return { bot_brief: text }; }
   async initiative(_ch, w) { this.initiativeReads++; return w === "w-main" && this.initiative_ ? structuredClone(this.initiative_) : { round: 0, turn: 0, entries: [] }; }
   async initiativeAction(_ch, w, body) { (this.initiativeActions ??= []).push({ window: w, ...body }); return this.initiative(_ch, w); }
   async channelMembers() { return this.channelUsers.map((id) => ({ id, role: id === "u-bot" ? "gm" : "player", display_name: id.slice(2) })); }
